@@ -586,7 +586,7 @@ cleanup() {
   local f
   # FIRST, before anything below can fail: a review that marked its sha pending and never reached
   # a verdict reports `error`. Never `success`: a run that did not post cannot vouch for the head.
-  # Bash runs this trap on SIGTERM too (a cancelled job); a SIGKILL skips it, which the workflow's
+  # Bash runs this trap on SIGTERM too (a canceled job); a SIGKILL skips it, which the workflow's
   # "Close a review status left pending" step covers.
   if [ -n "${agy_status_sha:-}" ] && [ -z "${agy_status_final:-}" ]; then
     agy_set_status "$agy_status_sha" error \
@@ -1081,7 +1081,9 @@ if [ -z "${AGY_DRY_RUN:-}" ] && [ "$AGY_COMMIT_STATUS" = on ]; then
   if [[ $head_sha =~ ^[0-9a-f]{40}$ ]]; then
     if [ -n "${GITHUB_OUTPUT:-}" ]; then printf 'status_sha=%s\n' "$head_sha" >> "$GITHUB_OUTPUT"; fi
     agy_set_status "$head_sha" pending "review in progress" \
-      || log "warning: could not mark ${head_sha} pending; the final status is still attempted"
+      || { log "warning: could not mark ${head_sha} pending; the final status is still attempted"
+           # Still ours to settle: if this review dies, an older success must not stand.
+           agy_status_sha="$head_sha" agy_status_final=; }
   else
     # Fail closed: a review whose verdict cannot be recorded must not end green.
     log "PR #${PR} head '${head_sha}' is not a commit sha; no agy-review status can be recorded; refusing"
@@ -1850,8 +1852,9 @@ def load_credential(raw, stand_in):
 
 def fetch_token(form):
     """POST a refresh request to Google. Returns (status, parsed JSON object or {})."""
-    conn = http.client.HTTPSConnection(TOKEN_HOST, timeout=30, context=upstream_ctx)
+    conn = None
     try:
+        conn = http.client.HTTPSConnection(TOKEN_HOST, timeout=30, context=upstream_ctx)
         conn.request(
             "POST", "/token", form, {"Content-Type": "application/x-www-form-urlencoded"}
         )
@@ -1861,7 +1864,8 @@ def fetch_token(form):
     except (OSError, http.client.HTTPException, ValueError):
         return 502, {}
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
 
 
 async def refresh_token(body):
@@ -2237,7 +2241,7 @@ here="$(dirname -- "$(readlink -f -- "$0")")"
 agy_print_credential() {
   local st=/usr/bin/secret-tool
   [ -x "$st" ] || st="$(command -v secret-tool || true)"
-  if [ -n "$st" ] && timeout 20 "$st" lookup "$@" 2>/dev/null; then return 0; fi
+  if [ -n "$st" ] && timeout 20 "$st" lookup -- "$@" 2>/dev/null; then return 0; fi
   cat -- "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" 2>/dev/null
 }
 agy_jail=()
@@ -2324,11 +2328,13 @@ if [ "$AGY_ISOLATION" = bwrap ]; then
   # A per-run stand-in, not a secret: it is all the jail ever sees of the sign-in.
   _stand_in="agy-jail-$(openssl rand -hex 16)"
   mkdir -p -m 700 "$agy_jail_home/.gemini/antigravity-cli"
-  agy_print_credential "${_attrs[@]}" | AGY_EGRESS_DENIED_FILE="$agy_jail_rt/egress-denied.txt" \
+  # $! is the last process of a pipeline, so it is the proxy itself. Descriptor 9 is the agy lock:
+  # neither side may keep it after this script has gone.
+  agy_print_credential "${_attrs[@]}" 9>&- | AGY_EGRESS_DENIED_FILE="$agy_jail_rt/egress-denied.txt" \
   python3 -I "$agy_jail_rt/egress.py" "$agy_jail_rt/egress.sock" "$agy_jail_rt/egress.log" "$_allow" \
     "$_pki/leaf.pem" "$_pki/leaf.key" "$_prules" \
     "$_stand_in" "$agy_jail_home/.gemini/antigravity-cli/antigravity-oauth-token" \
-    2>>"$LOG" &
+    2>>"$LOG" 9>&- &
   agy_egress_pid=$!
   for _ in $(seq 1 300); do [ -S "$agy_jail_rt/egress.sock" ] && break; kill -0 "$agy_egress_pid" 2>/dev/null || break; sleep 0.1; done
   [ -S "$agy_jail_rt/egress.sock" ] || { log "the egress proxy did not start, or found no usable agy sign-in (is agy logged in and the keyring unlocked?); refusing to run agy"; exit 1; }
@@ -2493,13 +2499,13 @@ for (( attempt=1; attempt<=AGY_RETRIES; attempt++ )); do
     sleep "$delay"
   fi
 done
-# agy is done: stop both proxies now rather than at exit, so nothing outlives the review and the
+# agy is done: stop the proxy now rather than at exit, so nothing outlives the review and the
 # egress log is final before it is summarized (it is line-buffered, so no record is lost).
-for _pp in "${agy_egress_pid:-}"; do
-  if [ -n "$_pp" ]; then kill "$_pp" 2>/dev/null || true; wait "$_pp" 2>/dev/null || true; fi
-done
+if [ -n "${agy_egress_pid:-}" ]; then
+  kill "$agy_egress_pid" 2>/dev/null || true
+  wait "$agy_egress_pid" 2>/dev/null || true
+fi
 agy_egress_pid=
-unset _pp
 # Egress summary: verdict COUNTS only. A denied host name or path is attacker-chosen and could
 # carry a secret, and this log is public on a public repository, so names are never printed.
 # Denied names go ONLY to a host-private log (mode 600, beside agy's own state), so a new host

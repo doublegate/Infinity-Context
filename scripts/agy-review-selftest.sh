@@ -891,7 +891,7 @@ check "the host's session bus, display and XDG paths are taken out of the jail's
 check "the stored sign-in goes only to the egress proxy's stdin" "1" \
   "$(grep -vE '^ *#' "$SCRIPT" | grep -v '^agy_print_credential()' | grep -c 'agy_print_credential')"
 check "  ... by a pipe, never through a variable or a file" "1" \
-  "$(grep -cE '^ +agy_print_credential "\$\{_attrs\[@\]\}" \| AGY_EGRESS_DENIED_FILE=' "$SCRIPT")"
+  "$(grep -cE '^ +agy_print_credential "\$\{_attrs\[@\]\}" 9>&- \| AGY_EGRESS_DENIED_FILE=' "$SCRIPT")"
 check "an empty keyring attribute set is refused" "1" "$(grep -c 'refusing to look up a sign-in' "$SCRIPT")"
 check "a missing jail tool fails closed" "1" \
   "$(grep -c "refusing to run agy unjailed (set AGY_ISOLATION=none" "$SCRIPT")"
@@ -1086,6 +1086,8 @@ PYL
       "$(tc "$O" "POST /token HTTP/1.1\\r\\n${OH}Content-Length: 8193\\r\\n\\r\\n")"
     kill "$px_pid" 2>/dev/null; wait "$px_pid" 2>/dev/null || true
     px_pid=
+    check "sign-in: stopping the pipeline's recorded process leaves no proxy behind" "0" \
+      "$(pgrep -fc -- "$sockd/t.sock" || true)"
     for bad in '' $'\xff\xfe' 'not json' '{"token":{},"auth_method":"consumer"}' '{"token":{"refresh_token":"short"},"auth_method":"consumer"}'; do
       rm -f "$tk"
       check "sign-in: unusable stored data stops the proxy without echoing it ($(printf '%q' "$bad"))" "1 no egress proxy: unusable sign-in" \
@@ -1263,7 +1265,7 @@ check "the stderr tail is withheld when the WHOLE log carries a credential shape
 check "a missing AGY_BIN is refused before the jail is built" "1" "$(grep -c 'is not an executable file on the runner host; refusing to build the jail' "$SCRIPT")"
 check "the proxy startup wait stops as soon as the proxy has exited" "1" \
   "$(grep -cE 'kill -0 "\$agy_egress_pid" 2>/dev/null \|\| break; sleep 0.1; done$' "$SCRIPT")"
-stop_line="$(grep -n '^for _pp in "\${agy_egress_pid:-}"; do$' "$SCRIPT" | head -1 | cut -d: -f1 || true)"
+stop_line="$(grep -n '^if \[ -n "\${agy_egress_pid:-}" \]; then$' "$SCRIPT" | head -1 | cut -d: -f1 || true)"
 sum_line="$(grep -n '^# Egress summary: verdict COUNTS only' "$SCRIPT" | head -1 | cut -d: -f1 || true)"
 check "the proxy is stopped once agy is done, before the egress summary" "yes" \
   "$([ -n "$stop_line" ] && [ -n "$sum_line" ] && [ "$stop_line" -lt "$sum_line" ] && echo yes || echo no)"
@@ -1272,6 +1274,8 @@ cl_kill="$(grep -n 'kill "\$agy_egress_pid"' <<<"$cl_src" | head -1 | cut -d: -f
 cl_rm="$(grep -nE '\brm -(f|rf) ' <<<"$cl_src" | head -1 | cut -d: -f1 || true)"
 check "cleanup stops the proxy before any removal" "yes" \
   "$([ -n "$cl_kill" ] && [ -n "$cl_rm" ] && [ "$cl_kill" -lt "$cl_rm" ] && echo yes || echo no)"
+check "a review that could not be marked pending is still settled if it dies" "1" \
+  "$(grep -cE '^ +agy_status_sha="\$head_sha" agy_status_final=; \}$' "$SCRIPT")"
 check "no removal in cleanup can abort the trap" "0" \
   "$(grep -E '\brm -(f|rf) ' <<<"$cl_src" | grep -cv '|| true' || true)"
 check "a failed redaction rewrite returns failure" "1" \
@@ -1478,7 +1482,7 @@ check "verdict: 'None found.' passes" "none" \
   "$(verdict $'Summary.\n\n### Blocking issues\n\nNone found.\n\n### Suggestions\n\n- **a.rs:** x')"
 check "verdict: emphasised and bulleted 'None found' passes" "none" \
   "$(verdict $'### Blocking issues\n- _**None found**_\n### Nitpicks\n- y')"
-check "verdict: a bold-line heading is recognised" "none" \
+check "verdict: a bold-line heading is recognized" "none" \
   "$(verdict $'**Blocking issues:**\nNone found\n**Suggestions**\n- z')"
 check "verdict: one item fails" "blocking 1" \
   "$(verdict $'### Blocking issues\n\n- **`src/a.rs` (line 3):** data loss\n\n### Suggestions\n\nNone.')"
@@ -1922,8 +1926,8 @@ if [ -f "$WF" ]; then
          <<< "$(grep -A4 '^    concurrency:' "$WF" | tr -d '\n ')" && echo yes || echo no)"
   check "workflow: the close-pending step overwrites only a status still pending" "yes" \
     "$(grep -qF 'if [ "$state" = unknown ]; then' "$WF" && ! grep -qF '[ "$state" = pending ] || [ "$state" = unknown ]' "$WF" && echo yes || echo no)"
-  check "workflow: a status left pending is closed by a failure()/cancelled() step" "1" \
-    "$(grep -cF "if: (failure() || cancelled()) && steps.review.outputs.status_sha != ''" "$WF")"
+  check "workflow: a status left pending is closed when the job fails or is stopped" "1" \
+    "$(grep -cE "if: \(failure\(\) \|\| cancell?ed\(\)\) && steps\.review\.outputs\.status_sha != ''" "$WF")"
 fi
 
 if [ "$fails" -ne 0 ]; then

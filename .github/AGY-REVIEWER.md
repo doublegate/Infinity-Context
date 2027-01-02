@@ -85,7 +85,7 @@ agy -p "reply with the single word: ok"     # should print: ok
 #   gh jq sqlite3 col script, plus unbuffer (from `expect`)
 #   bwrap                       the agy jail (AGY_ISOLATION=bwrap)
 #   socat python3>=3.11 openssl its egress proxy, which also holds the sign-in
-#   secret-tool (libsecret)     reads agy's sign-in from the keyring, outside the jail
+#   secret-tool (libsecret)     reads agy's sign-in, outside the jail
 #   iconv (glibc) scrubs UTF-8; python3 is the fallback without iconv
 # Verify; install any missing with paru/pacman:
 pacman -Q github-cli jq sqlite expect util-linux bubblewrap \
@@ -391,18 +391,20 @@ yours to accept:
   and no other part of the host filesystem. It has no D-Bus, so no keyring. A host
   without `bwrap` fails closed. `AGY_ISOLATION=none` opts out, which is not
   recommended.
-- **The sign-in token never enters the jail.** The review is posted in public, so a
-  token the model could read might leave inside the review text, encoded past any
-  filter. agy therefore gets a token file that holds only a per-run placeholder; with
-  no session bus it uses that file instead of the keyring. The egress proxy, outside
-  the jail, reads the real sign-in from the keyring (`AGY_KEYRING_ATTRS`), or from
-  agy's own token file on a host without one, and keeps it in memory. It replaces the
-  placeholder in the `Authorization` header of requests to allowed hosts and refuses
-  any other value. It answers agy's token refresh itself: it sends Google a rebuilt
-  request with the real refresh token, and returns the placeholder. Revoke, tokeninfo
-  and every other call to the OAuth host are refused. Verified on agy 1.6.7: a review
-  completes, and a search of everything visible in the jail (environment, processes
-  and files) finds neither token in plain, reversed, base64 or hex form.
+- **The sign-in token never enters the jail.** The review is posted in public, so
+  a token the model could read might leave inside the review text, encoded past
+  any filter. agy therefore gets a token file that holds only a per-run
+  placeholder; with no session bus it uses that file instead of the keyring.
+  The egress proxy, outside the jail, reads the real sign-in from the keyring
+  (`AGY_KEYRING_ATTRS`), or from agy's own token file on a host without one,
+  and keeps it in memory. It replaces the placeholder in the `Authorization`
+  header of requests to allowed hosts and refuses any other value. It answers
+  agy's token refresh itself: it sends Google a rebuilt request with the real
+  refresh token, and returns the placeholder. Revoke, tokeninfo and every
+  other call to the OAuth host are refused. Verified on agy 1.6.7: a review
+  completes, and a search of everything visible in the jail (environment,
+  processes and files) finds neither token in plain, reversed, base64 or hex
+  form.
 - **The jail has no network of its own (`AGY_EGRESS=filtered`, the default):**
   the jail gets only its own loopback. Its single
   route out is an HTTPS `CONNECT` proxy outside the jail, reached through a
